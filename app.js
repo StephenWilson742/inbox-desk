@@ -492,15 +492,35 @@ async function openReader(m) {
   });
   if (r) f2.appendChild(btn('Clear rule', () => { setRule(m, null); openReader(m); }, 'sm'));
 
-  const frame = $('r-body');
-  frame.srcdoc = '<p style="font-family:sans-serif;color:#888">Loading…</p>';
+  const host = $('r-body');
+  const root = host.shadowRoot || host.attachShadow({ mode: 'open' });
+  root.innerHTML = '<p style="font-family:sans-serif;color:#888">Loading…</p>';
   try {
-    const d = await mg(m, '/messages/' + m.id + '?$select=body');
-    const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src https: data: cid:; style-src \'unsafe-inline\' https:; font-src https: data:">';
-    const html = d.body.contentType === 'html' ? d.body.content : '<pre style="white-space:pre-wrap;font-family:sans-serif">' + esc(d.body.content) + '</pre>';
-    frame.srcdoc = csp + '<base target="_blank"><style>body{font-family:-apple-system,Segoe UI,sans-serif;font-size:15px;margin:14px;word-wrap:break-word}img{max-width:100%;height:auto}</style>' + html;
+    const d = await mg(m, '/messages/' + m.id + '?$select=body,bodyPreview');
+    const content = (d.body && d.body.content) || '';
+    let html;
+    if (d.body && d.body.contentType === 'html' && content.trim()) html = cleanHtml(content);
+    else html = '<pre style="white-space:pre-wrap;font-family:inherit;margin:0">' + esc(content || d.bodyPreview || '') + '</pre>';
+    root.innerHTML = '<style>:host{display:block}.mail{font-family:-apple-system,Segoe UI,Inter,sans-serif;font-size:15px;line-height:1.45;color:#1C1B19;word-wrap:break-word;overflow-x:auto}.mail img{max-width:100%;height:auto}.mail table{max-width:100%}</style><div class="mail">' + html + '</div>';
+    const mail = root.querySelector('.mail');
+    if (!mail.textContent.trim() && !mail.querySelector('img')) mail.innerHTML = '<p>' + esc(d.bodyPreview || '(This email has no text. Use "Open in Outlook" to see it.)') + '</p>';
     if (!m.isRead) { m.isRead = true; mg(m, '/messages/' + m.id, { method: 'PATCH', body: { isRead: true } }).catch(() => {}); render(); }
-  } catch (e) { frame.srcdoc = '<p style="font-family:sans-serif">Couldn\'t load this email: ' + esc(e.message) + '</p>'; }
+  } catch (e) { root.innerHTML = '<p style="font-family:sans-serif">Couldn\'t load this email: ' + esc(e.message) + '</p>'; }
+}
+// Strip anything active from an email before showing it.
+function cleanHtml(raw) {
+  const doc = new DOMParser().parseFromString(raw, 'text/html');
+  doc.querySelectorAll('script,iframe,object,embed,form,input,button,textarea,select,link,meta,base,frame,frameset,noscript').forEach((n) => n.remove());
+  doc.querySelectorAll('*').forEach((n) => {
+    [...n.attributes].forEach((a) => {
+      const name = a.name.toLowerCase(), val = (a.value || '').trim().toLowerCase();
+      if (name.startsWith('on')) n.removeAttribute(a.name);
+      else if ((name === 'href' || name === 'src' || name === 'action' || name === 'formaction') && (val.startsWith('javascript:') || val.startsWith('vbscript:') || (val.startsWith('data:') && !val.startsWith('data:image/')))) n.removeAttribute(a.name);
+    });
+    if (n.tagName === 'A') { n.setAttribute('target', '_blank'); n.setAttribute('rel', 'noopener noreferrer'); }
+  });
+  const styles = [...doc.querySelectorAll('style')].map((st) => '<style>' + st.textContent.replace(/(^|\})\s*(html|body)\b/g, '$1 .mail') + '</style>').join('');
+  return styles + (doc.body ? doc.body.innerHTML : '');
 }
 function closeReader() { $('reader').hidden = true; current = null; }
 

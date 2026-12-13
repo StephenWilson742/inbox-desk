@@ -92,7 +92,7 @@ button{font-family:inherit;cursor:pointer}
 .tool-row .lbl{width:150px;flex-shrink:0}
 @media (max-width:900px){.tool-row .lbl{width:100%}}
 .reader-tools .lbl{font-size:12px;color:#5E5A53;margin-right:2px}
-.reader-body{flex:1;min-height:320px;border:1px solid #E4E0D8;border-radius:10px;width:100%;background:#fff}
+.reader-body{flex:1 0 auto;min-height:200px;border:1px solid #E4E0D8;border-radius:10px;width:100%;background:#fff;padding:14px;overflow-x:auto}
 .reply textarea,.settings-body textarea{width:100%;border:1px solid #CFCAC1;border-radius:10px;padding:10px;font:inherit;font-size:14px;resize:vertical}
 .reply-row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
 .settings-body h3{margin:18px 0 4px;font-size:15px}
