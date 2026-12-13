@@ -210,6 +210,11 @@ function card(m, mode) {
     acts.appendChild(btn('Track', () => track(m, 2), 'sm'));
     acts.appendChild(btn('Done', () => done(m), 'sm'));
     acts.appendChild(btn('Delete', () => del(m), 'sm danger'));
+    if (mode !== 'search') {
+      acts.appendChild(btn('→ FYI', () => setRule(m, 'fyi'), 'sm'));
+      acts.appendChild(btn('→ Shopping', () => setRule(m, 'shopping'), 'sm'));
+      acts.appendChild(btn('Junk sender', () => { setRule(m, 'junk'); del(m, true); }, 'sm danger'));
+    }
   }
   c.appendChild(acts);
   return c;
@@ -305,7 +310,7 @@ function rowFor(m, sub, actions) {
 
 function renderFyi(lane, list) {
   const ul = el('<div class="lane-list"></div>');
-  list.slice(0, 40).forEach((m) => ul.appendChild(rowFor(m, m.subject, [btn('Delete', () => del(m), 'sm danger')])));
+  list.slice(0, 40).forEach((m) => ul.appendChild(rowFor(m, m.subject, [btn('Track', () => track(m, 2), 'sm'), btn('Junk', () => { setRule(m, 'junk'); del(m, true); }, 'sm danger')])));
   if (!list.length) ul.appendChild(el('<div class="empty">Nothing here.</div>'));
   lane.appendChild(ul);
   if (list.length) lane.appendChild(btn('Mark all read (' + list.filter((m) => !m.isRead).length + ')', () => markAllRead(list)));
@@ -458,19 +463,34 @@ async function openReader(m) {
   acts.appendChild(btn('Delete', () => { del(m); closeReader(); }, 'sm danger'));
 
   const tools = $('r-tools'); tools.innerHTML = '';
-  tools.appendChild(el('<span class="lbl">Track:</span>'));
-  [['Today', 0], ['Tomorrow', 1], ['Fri', (5 - new Date().getDay() + 7) % 7 || 7], ['Next week', 7]].forEach(([l, d]) => tools.appendChild(btn(l, () => track(m, d), 'sm')));
-  tools.appendChild(btn('Waiting on them', () => track(m, null, true), 'sm'));
-  tools.appendChild(el('<span class="lbl" style="margin-left:8px">Forward:</span>'));
-  people.forEach((p) => tools.appendChild(btn(p.name, () => { forward(m, p, $('r-reply').value); closeReader(); }, 'sm')));
-  const sortSel = el('<select class="btn sm" aria-label="Always sort this sender"><option value="">Always sort sender as…</option><option value="needs">Needs me</option><option value="fyi">FYI</option><option value="shopping">Shopping</option><option value="junk">Junk (auto-delete)</option></select>');
-  people.forEach((p) => sortSel.appendChild(el('<option value="fwd:' + esc(p.email) + '">Forward to ' + esc(p.name) + '</option>')));
-  sortSel.onchange = () => {
-    const v = sortSel.value; if (!v) return;
-    if (v.startsWith('fwd:')) setRule(m, 'forward', v.slice(4)); else setRule(m, v);
-    if (v === 'junk') { del(m, true); closeReader(); }
-  };
-  tools.appendChild(sortSel);
+  const row = (label) => { const r = el('<div class="tool-row"><span class="lbl">' + esc(label) + '</span></div>'); tools.appendChild(r); return r; };
+
+  const t = row('Flag to track:');
+  [['Today', 0], ['Tomorrow', 1], ['Friday', (5 - new Date().getDay() + 7) % 7 || 7], ['Next week', 7], ['No date', null]].forEach(([l, d]) => t.appendChild(btn(l, () => track(m, d), 'sm')));
+  t.appendChild(btn('Waiting on them', () => track(m, null, true), 'sm'));
+
+  const r = ruleFor(m);
+  const s1 = row('Always put ' + (m.fromName.split(' ')[0] || 'this sender') + ' in:');
+  [['needs', 'Needs me'], ['fyi', 'FYI'], ['shopping', 'Shopping'], ['junk', 'Junk']].forEach(([lane, label]) => {
+    const on = r && r.lane === lane && !r.to;
+    s1.appendChild(btn((on ? '✓ ' : '') + label, () => {
+      setRule(m, lane);
+      if (lane === 'junk') { del(m, true); closeReader(); } else openReader(m);
+    }, 'sm' + (lane === 'junk' ? ' danger' : '') + (on ? ' primary' : '')));
+  });
+  const dom = domainOf(m.fromAddr);
+  if (dom && !/^(gmail|yahoo|outlook|hotmail|icloud|aol|me)\./.test(dom)) {
+    s1.appendChild(btn('Junk all of @' + dom, () => { setRule(m, 'junk', null, 'domain'); del(m, true); closeReader(); }, 'sm danger'));
+  }
+
+  const f = row('Forward now:');
+  people.forEach((p) => f.appendChild(btn(p.name, () => { forward(m, p, $('r-reply').value); closeReader(); }, 'sm')));
+  const f2 = row('Always forward to:');
+  people.forEach((p) => {
+    const on = r && r.to === p.email;
+    f2.appendChild(btn((on ? '✓ ' : '') + p.name, () => { setRule(m, 'forward', p.email); openReader(m); }, 'sm' + (on ? ' primary' : '')));
+  });
+  if (r) f2.appendChild(btn('Clear rule', () => { setRule(m, null); openReader(m); }, 'sm'));
 
   const frame = $('r-body');
   frame.srcdoc = '<p style="font-family:sans-serif;color:#888">Loading…</p>';
