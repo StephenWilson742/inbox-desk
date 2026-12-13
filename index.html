@@ -31,6 +31,9 @@
     <nav id="nav" class="nav"></nav>
     <div class="side-label">Companies</div>
     <div id="companies" class="companies"></div>
+    <div class="side-label">Signed-in accounts</div>
+    <div id="accounts" class="companies" style="gap:6px"></div>
+    <button id="btn-add" class="btn sm" style="background:#2F2D29;color:#fff;border-color:#4A4740">+ Add a company account</button>
     <div class="side-foot">
       <button id="btn-settings" class="link-btn">Settings</button>
       <button id="btn-signout" class="link-btn">Sign out</button>
@@ -47,6 +50,8 @@
         <label for="search" class="sr">Search all mail</label>
         <input id="search" type="search" placeholder="Search all mail — name, order #, topic" autocomplete="off">
         <button id="btn-refresh" class="btn" aria-label="Refresh">Refresh</button>
+        <button id="m-add" class="btn mobile-only">+ Account</button>
+        <button id="m-settings" class="btn mobile-only">Settings</button>
       </div>
     </header>
 
@@ -56,6 +61,7 @@
         <span class="muted small">Flagged mail stays here until you mark it done.</span>
         <span id="tracking-count" class="pill-count"></span>
       </div>
+      <div id="tracking-tools" class="card-actions"></div>
       <div id="tracking-list" class="tracking-list"></div>
     </section>
 

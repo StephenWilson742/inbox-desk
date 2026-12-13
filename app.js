@@ -47,7 +47,9 @@ let addresses = store.get('addresses', DEFAULT_ADDRESSES);
 let msal, account;
 let messages = [];       // normalized inbox messages
 let tracked = [];        // flagged messages (any folder)
-let mailboxes = ['me'];  // 'me' plus any extra mailboxes that answered
+let sources = [];        // {acct, box}: every mailbox we read
+let showAllTracked = false;
+let clearArmed = false;
 let companyFilter = null;
 let mobileLane = 'needs';
 let current = null;      // message open in reader
@@ -76,12 +78,12 @@ function companyFor(m) {
   for (const a of all) { const c = COMPANIES.find((c) => a.endsWith('@' + c.domain)); if (c && addresses.includes(a)) return c; }
   for (const a of all) { const c = COMPANIES.find((c) => a.endsWith('@' + c.domain)); if (c) return c; }
   if (m.box !== 'me') { const c = COMPANIES.find((c) => m.box.endsWith('@' + c.domain)); if (c) return c; }
-  const own = (account && account.username || '').toLowerCase();
+  const own = ownAddr(m);
   return COMPANIES.find((c) => own.endsWith('@' + c.domain)) || COMPANIES[0];
 }
 function addressFor(m) {
   const all = (m.recipients || []).map((a) => a.toLowerCase());
-  return all.find((a) => addresses.includes(a)) || (m.box !== 'me' ? m.box : (account && account.username || '').toLowerCase());
+  return all.find((a) => addresses.includes(a)) || (m.box !== 'me' ? m.box : ownAddr(m));
 }
 function ruleFor(m) { return rules[m.fromAddr] || rules['@' + domainOf(m.fromAddr)] || null; }
 function laneFor(m) {
@@ -93,19 +95,22 @@ function laneFor(m) {
   return 'needs';
 }
 function base(m) { return m.box === 'me' ? GRAPH + '/me' : GRAPH + '/users/' + encodeURIComponent(m.box); }
+function mg(m, path, opts) { return graph(base(m) + path, opts, m.acct); }
+function ownAddr(m) { return ((m && m.acct && m.acct.username) || (account && account.username) || '').toLowerCase(); }
 
 /* ---------- auth + graph ---------- */
-async function token() {
+async function token(acct) {
+  acct = acct || account;
   try {
-    const r = await msal.acquireTokenSilent({ scopes: SCOPES, account });
+    const r = await msal.acquireTokenSilent({ scopes: SCOPES, account: acct });
     return r.accessToken;
   } catch (e) {
-    await msal.acquireTokenRedirect({ scopes: SCOPES, account });
+    await msal.acquireTokenRedirect({ scopes: SCOPES, account: acct, loginHint: acct.username });
     throw e;
   }
 }
-async function graph(url, opts = {}) {
-  const t = await token();
+async function graph(url, opts = {}, acct) {
+  const t = await token(acct);
   const res = await fetch(url.startsWith('http') ? url : GRAPH + url, {
     method: opts.method || 'GET',
     headers: Object.assign({ Authorization: 'Bearer ' + t, 'Content-Type': 'application/json' }, opts.headers || {}),
@@ -118,10 +123,10 @@ async function graph(url, opts = {}) {
 }
 
 const SELECT = 'id,subject,bodyPreview,from,toRecipients,ccRecipients,receivedDateTime,isRead,flag,categories,webLink,inferenceClassification,conversationId';
-function normalize(raw, box) {
+function normalize(raw, box, acct) {
   const f = raw.from && raw.from.emailAddress || {};
   return {
-    id: raw.id, box,
+    id: raw.id, box, acct,
     fromName: f.name || f.address || '(unknown)', fromAddr: (f.address || '').toLowerCase(),
     subject: raw.subject || '(no subject)', preview: raw.bodyPreview || '',
     received: raw.receivedDateTime, isRead: raw.isRead,
@@ -133,27 +138,28 @@ function normalize(raw, box) {
 
 async function loadAll() {
   $('summary').textContent = 'Loading your mail…';
-  const me = await graph('/me?$select=mail,userPrincipalName');
-  const myAddr = (me.mail || me.userPrincipalName || '').toLowerCase();
-  // Find any of your addresses that are separate mailboxes you can open (shared mailboxes).
-  const extra = [];
-  await Promise.all(addresses.filter((a) => a !== myAddr).map(async (a) => {
-    try { await graph('/users/' + encodeURIComponent(a) + '/mailFolders/inbox?$select=id'); extra.push(a); } catch (e) { /* alias or no access: covered by your own inbox */ }
-  }));
-  mailboxes = ['me'].concat(extra);
-
-  const inboxLists = await Promise.all(mailboxes.map(async (box) => {
-    const b = box === 'me' ? '/me' : '/users/' + encodeURIComponent(box);
+  const accts = msal.getAllAccounts();
+  sources = [];
+  for (const acct of accts) {
+    sources.push({ acct, box: 'me' });
+    const own = (acct.username || '').toLowerCase();
+    const dom = domainOf(own);
+    // Other addresses on the same domain may be shared mailboxes this login can open.
+    await Promise.all(addresses.filter((a) => a !== own && domainOf(a) === dom && !accts.some((x) => x.username.toLowerCase() === a)).map(async (a) => {
+      try { await graph('/users/' + encodeURIComponent(a) + '/mailFolders/inbox?$select=id', {}, acct); sources.push({ acct, box: a }); } catch (e) { /* alias: arrives in the main inbox */ }
+    }));
+  }
+  const path = (src) => src.box === 'me' ? '/me' : '/users/' + encodeURIComponent(src.box);
+  const inboxLists = await Promise.all(sources.map(async (src) => {
     try {
-      const d = await graph(b + '/mailFolders/inbox/messages?$top=150&$orderby=receivedDateTime desc&$select=' + SELECT);
-      return d.value.map((r) => normalize(r, box));
+      const d = await graph(path(src) + '/mailFolders/inbox/messages?$top=150&$orderby=receivedDateTime desc&$select=' + SELECT, {}, src.acct);
+      return d.value.map((r) => normalize(r, src.box, src.acct));
     } catch (e) { return []; }
   }));
-  const flaggedLists = await Promise.all(mailboxes.map(async (box) => {
-    const b = box === 'me' ? '/me' : '/users/' + encodeURIComponent(box);
+  const flaggedLists = await Promise.all(sources.map(async (src) => {
     try {
-      const d = await graph(b + "/messages?$top=50&$filter=flag/flagStatus eq 'flagged'&$select=" + SELECT);
-      return d.value.map((r) => normalize(r, box));
+      const d = await graph(path(src) + "/messages?$top=100&$filter=flag/flagStatus eq 'flagged'&$select=" + SELECT, {}, src.acct);
+      return d.value.map((r) => normalize(r, src.box, src.acct));
     } catch (e) { return []; }
   }));
   messages = inboxLists.flat().filter((m) => m.flag.flagStatus !== 'flagged');
@@ -240,13 +246,27 @@ function render() {
     });
     cos.appendChild(box);
   });
+  const acc = $('accounts'); acc.innerHTML = '';
+  msal.getAllAccounts().forEach((a) => acc.appendChild(el('<div class="addr" style="padding-left:0"><span>✓ ' + esc(a.username) + '</span></div>')));
+  const signedDomains = msal.getAllAccounts().map((a) => domainOf(a.username.toLowerCase()));
+  const missing = COMPANIES.filter((c) => !signedDomains.includes(c.domain));
+  if (missing.length) acc.appendChild(el('<div class="small" style="color:#F0A27A">Not connected: ' + esc(missing.map((c) => c.short).join(', ')) + '</div>'));
 
   // tracking
   const tl = $('tracking-list'); tl.innerHTML = '';
   $('tracking-count').textContent = vt.length + ' open' + (overdue ? ' · ' + overdue + ' overdue' : '');
   const order = { 'st-over': 0, 'st-due': 1, 'st-none': 2, 'st-wait': 3 };
-  vt.slice().sort((a, b) => order[trackStatus(a).cls] - order[trackStatus(b).cls]).forEach((m) => tl.appendChild(card(m, 'tracking')));
+  const sorted = vt.slice().sort((a, b) => (order[trackStatus(a).cls] - order[trackStatus(b).cls]) || (new Date(b.received) - new Date(a.received)));
+  const LIMIT = window.innerWidth < 900 ? 10 : 8;
+  (showAllTracked ? sorted : sorted.slice(0, LIMIT)).forEach((m) => tl.appendChild(card(m, 'tracking')));
   if (!vt.length) tl.appendChild(el('<div class="empty">Nothing tracked. Tap "Track" on any email to pin it here.</div>'));
+  const tools = $('tracking-tools'); tools.innerHTML = '';
+  if (sorted.length > LIMIT) tools.appendChild(btn(showAllTracked ? 'Show fewer' : 'Show all ' + sorted.length, () => { showAllTracked = !showAllTracked; render(); }, 'sm'));
+  const old = vt.filter((m) => !(m.flag.dueDateTime) && (Date.now() - new Date(m.received)) > 60 * 864e5);
+  if (old.length) tools.appendChild(btn(clearArmed ? 'Tap again to clear ' + old.length + ' old flags' : 'Clear ' + old.length + ' old flags (2+ months, no date)', () => {
+    if (!clearArmed) { clearArmed = true; render(); setTimeout(() => { clearArmed = false; render(); }, 6000); return; }
+    clearArmed = false; clearOld(old);
+  }, 'sm' + (clearArmed ? ' danger' : '')));
 
   // tabs (phone)
   const tabs = $('tabs'); tabs.innerHTML = '';
@@ -331,27 +351,27 @@ function removeLocal(m) { messages = messages.filter((x) => x !== m); tracked = 
 
 async function del(m, quiet) {
   removeLocal(m); render();
-  try { await graph(base(m) + '/messages/' + m.id + '/move', { method: 'POST', body: { destinationId: 'deleteditems' } }); if (!quiet) toast('Deleted'); }
+  try { await mg(m, '/messages/' + m.id + '/move', { method: 'POST', body: { destinationId: 'deleteditems' } }); if (!quiet) toast('Deleted'); }
   catch (e) { toast('Couldn\'t delete: ' + e.message); loadAll(); }
 }
 async function delMany(list) {
   list.forEach(removeLocal); render();
   let n = 0;
-  for (const m of list) { try { await graph(base(m) + '/messages/' + m.id + '/move', { method: 'POST', body: { destinationId: 'deleteditems' } }); n++; } catch (e) {} }
+  for (const m of list) { try { await mg(m, '/messages/' + m.id + '/move', { method: 'POST', body: { destinationId: 'deleteditems' } }); n++; } catch (e) {} }
   toast('Deleted ' + n + ' emails');
 }
 async function done(m) {
   removeLocal(m); render();
   try {
-    if (!m.isRead) await graph(base(m) + '/messages/' + m.id, { method: 'PATCH', body: { isRead: true } });
-    await graph(base(m) + '/messages/' + m.id + '/move', { method: 'POST', body: { destinationId: 'archive' } });
+    if (!m.isRead) await mg(m, '/messages/' + m.id, { method: 'PATCH', body: { isRead: true } });
+    await mg(m, '/messages/' + m.id + '/move', { method: 'POST', body: { destinationId: 'archive' } });
     toast('Archived');
   } catch (e) { toast('Marked read'); }
 }
 async function markAllRead(list) {
   const unread = list.filter((m) => !m.isRead);
   unread.forEach((m) => { m.isRead = true; }); render();
-  for (const m of unread) { try { await graph(base(m) + '/messages/' + m.id, { method: 'PATCH', body: { isRead: true } }); } catch (e) {} }
+  for (const m of unread) { try { await mg(m, '/messages/' + m.id, { method: 'PATCH', body: { isRead: true } }); } catch (e) {} }
   toast('Marked ' + unread.length + ' read');
 }
 function dueIn(days) {
@@ -365,7 +385,7 @@ async function track(m, days, waiting) {
   if (waiting) cats = cats.concat('Waiting');
   body.categories = cats;
   try {
-    const upd = await graph(base(m) + '/messages/' + m.id, { method: 'PATCH', body });
+    const upd = await mg(m, '/messages/' + m.id, { method: 'PATCH', body });
     const nm = normalize(upd, m.box); nm.company = m.company;
     removeLocal(m); tracked.push(nm); render();
     if (current && current.id === m.id) current = nm;
@@ -375,20 +395,26 @@ async function track(m, days, waiting) {
 async function untrack(m) {
   tracked = tracked.filter((x) => x !== m); render();
   try {
-    await graph(base(m) + '/messages/' + m.id, { method: 'PATCH', body: { flag: { flagStatus: 'complete' }, categories: m.categories.filter((c) => c !== 'Waiting') } });
+    await mg(m, '/messages/' + m.id, { method: 'PATCH', body: { flag: { flagStatus: 'complete' }, categories: m.categories.filter((c) => c !== 'Waiting') } });
     toast('Marked done', async () => { await track(m, null, m.categories.includes('Waiting')); });
   } catch (e) { toast('Couldn\'t update: ' + e.message); loadAll(); }
 }
+async function clearOld(list) {
+  tracked = tracked.filter((x) => !list.includes(x)); render();
+  let n = 0;
+  for (const m of list) { try { await mg(m, '/messages/' + m.id, { method: 'PATCH', body: { flag: { flagStatus: 'complete' } } }); n++; } catch (e) {} }
+  toast('Cleared ' + n + ' old flags');
+}
 async function forward(m, p, comment) {
   try {
-    await graph(base(m) + '/messages/' + m.id + '/forward', { method: 'POST', body: { comment: comment || '', toRecipients: [{ emailAddress: { address: p.email, name: p.name } }] } });
+    await mg(m, '/messages/' + m.id + '/forward', { method: 'POST', body: { comment: comment || '', toRecipients: [{ emailAddress: { address: p.email, name: p.name } }] } });
     toast('Forwarded to ' + p.name);
     await done(m);
   } catch (e) { toast('Couldn\'t forward: ' + e.message); }
 }
 async function unsubscribe(m) {
   try {
-    const d = await graph(base(m) + '/messages/' + m.id + '?$select=internetMessageHeaders');
+    const d = await mg(m, '/messages/' + m.id + '?$select=internetMessageHeaders');
     const h = (d.internetMessageHeaders || []).find((x) => x.name.toLowerCase() === 'list-unsubscribe');
     const link = h && (h.value.match(/<(https?:[^>]+)>/) || [])[1];
     if (link) { window.open(link, '_blank', 'noopener'); toast('Opened the unsubscribe page'); }
@@ -409,7 +435,7 @@ async function setRule(m, lane, to, scope) {
         displayName: 'Inbox Desk junk: ' + key, sequence: 50, isEnabled: true,
         conditions: { senderContains: [key.replace(/^@/, '')] },
         actions: { delete: true, stopProcessingRules: true }
-      } });
+      } }, m.acct);
       toast('Future mail from ' + key + ' goes straight to Deleted');
     } catch (e) { toast('Sorted as junk here (server rule failed: ' + e.message + ')'); }
   } else toast(lane ? 'Sorted' : 'Back in Needs me');
@@ -449,11 +475,11 @@ async function openReader(m) {
   const frame = $('r-body');
   frame.srcdoc = '<p style="font-family:sans-serif;color:#888">Loading…</p>';
   try {
-    const d = await graph(base(m) + '/messages/' + m.id + '?$select=body');
+    const d = await mg(m, '/messages/' + m.id + '?$select=body');
     const csp = '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src https: data: cid:; style-src \'unsafe-inline\' https:; font-src https: data:">';
     const html = d.body.contentType === 'html' ? d.body.content : '<pre style="white-space:pre-wrap;font-family:sans-serif">' + esc(d.body.content) + '</pre>';
     frame.srcdoc = csp + '<base target="_blank"><style>body{font-family:-apple-system,Segoe UI,sans-serif;font-size:15px;margin:14px;word-wrap:break-word}img{max-width:100%;height:auto}</style>' + html;
-    if (!m.isRead) { m.isRead = true; graph(base(m) + '/messages/' + m.id, { method: 'PATCH', body: { isRead: true } }).catch(() => {}); render(); }
+    if (!m.isRead) { m.isRead = true; mg(m, '/messages/' + m.id, { method: 'PATCH', body: { isRead: true } }).catch(() => {}); render(); }
   } catch (e) { frame.srcdoc = '<p style="font-family:sans-serif">Couldn\'t load this email: ' + esc(e.message) + '</p>'; }
 }
 function closeReader() { $('reader').hidden = true; current = null; }
@@ -462,7 +488,7 @@ async function sendReply() {
   const m = current; const text = $('r-reply').value.trim();
   if (!m || !text) return;
   try {
-    await graph(base(m) + '/messages/' + m.id + '/reply', { method: 'POST', body: { comment: text.replace(/\n/g, '<br>') } });
+    await mg(m, '/messages/' + m.id + '/reply', { method: 'POST', body: { comment: text.replace(/\n/g, '<br>') } });
     toast('Reply sent');
     $('r-reply').value = '';
   } catch (e) { toast('Couldn\'t send: ' + e.message); }
@@ -475,9 +501,9 @@ async function runSearch(q) {
   $('board').hidden = true; $('tracking').hidden = true; $('tabs').hidden = true; box.hidden = false;
   box.innerHTML = '<div class="empty">Searching all mail…</div>';
   const term = '"' + q.replace(/"/g, '') + '"';
-  const lists = await Promise.all(mailboxes.map(async (b) => {
-    const p = b === 'me' ? '/me' : '/users/' + encodeURIComponent(b);
-    try { const d = await graph(p + '/messages?$top=40&$search=' + encodeURIComponent(term) + '&$select=' + SELECT); return d.value.map((r) => normalize(r, b)); } catch (e) { return []; }
+  const lists = await Promise.all(sources.map(async (src) => {
+    const p = src.box === 'me' ? '/me' : '/users/' + encodeURIComponent(src.box);
+    try { const d = await graph(p + '/messages?$top=40&$search=' + encodeURIComponent(term) + '&$select=' + SELECT, {}, src.acct); return d.value.map((r) => normalize(r, src.box, src.acct)); } catch (e) { return []; }
   }));
   const res = lists.flat().sort((a, b) => new Date(b.received) - new Date(a.received));
   res.forEach((m) => { m.company = companyFor(m); });
@@ -529,6 +555,8 @@ async function boot() {
 
 $('btn-signin').onclick = () => msal.loginRedirect({ scopes: SCOPES, prompt: 'select_account' });
 $('btn-signout').onclick = () => msal.logoutRedirect({ account });
+$('btn-add').onclick = $('m-add').onclick = () => msal.loginRedirect({ scopes: SCOPES, prompt: 'select_account' });
+$('m-settings').onclick = openSettings;
 $('btn-refresh').onclick = () => loadAll();
 $('btn-settings').onclick = openSettings;
 $('s-close').onclick = () => { $('settings').hidden = true; };
