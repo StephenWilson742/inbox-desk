@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Inbox Desk</title>
+<meta name="theme-color" content="#1C1B19">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Inbox Desk">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-192.png">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@600;700&display=swap">
+<link rel="stylesheet" href="app.css">
+<script src="https://cdn.jsdelivr.net/npm/@azure/msal-browser@3.27.0/lib/msal-browser.min.js"></script>
+</head>
+<body>
+<div id="signin" class="signin" hidden>
+  <div class="signin-card">
+    <div class="brand">Inbox Desk</div>
+    <p>All three companies' mail in one place. Sign in with your work email.</p>
+    <button id="btn-signin" class="btn primary big">Sign in with Microsoft</button>
+    <p id="signin-error" class="error"></p>
+  </div>
+</div>
+
+<div id="app" class="app" hidden>
+  <aside class="side">
+    <div class="brand">Inbox Desk</div>
+    <nav id="nav" class="nav"></nav>
+    <div class="side-label">Companies</div>
+    <div id="companies" class="companies"></div>
+    <div class="side-foot">
+      <button id="btn-settings" class="link-btn">Settings</button>
+      <button id="btn-signout" class="link-btn">Sign out</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="top">
+      <div class="top-text">
+        <h1 id="today">Inbox</h1>
+        <p id="summary" class="muted">Loading your mail…</p>
+      </div>
+      <div class="top-actions">
+        <label for="search" class="sr">Search all mail</label>
+        <input id="search" type="search" placeholder="Search all mail — name, order #, topic" autocomplete="off">
+        <button id="btn-refresh" class="btn" aria-label="Refresh">Refresh</button>
+      </div>
+    </header>
+
+    <section id="tracking" class="tracking">
+      <div class="tracking-head">
+        <h2>Tracking</h2>
+        <span class="muted small">Flagged mail stays here until you mark it done.</span>
+        <span id="tracking-count" class="pill-count"></span>
+      </div>
+      <div id="tracking-list" class="tracking-list"></div>
+    </section>
+
+    <div id="tabs" class="tabs" role="tablist"></div>
+    <div id="board" class="board"></div>
+    <div id="search-results" class="search-results" hidden></div>
+  </main>
+</div>
+
+<div id="reader" class="reader" hidden>
+  <div class="reader-panel" role="dialog" aria-modal="true" aria-labelledby="r-subject">
+    <div class="reader-top">
+      <button id="r-close" class="btn" aria-label="Close">← Back</button>
+      <div class="reader-actions" id="r-actions"></div>
+    </div>
+    <div class="reader-meta">
+      <div id="r-company" class="co"></div>
+      <h2 id="r-subject"></h2>
+      <div id="r-from" class="muted"></div>
+    </div>
+    <div class="reader-tools" id="r-tools"></div>
+    <iframe id="r-body" class="reader-body" sandbox="allow-popups allow-popups-to-escape-sandbox" title="Email body"></iframe>
+    <div class="reply">
+      <label for="r-reply" class="sr">Quick reply</label>
+      <textarea id="r-reply" rows="3" placeholder="Quick reply…"></textarea>
+      <div class="reply-row">
+        <button id="r-send" class="btn primary">Send reply</button>
+        <a id="r-outlook" class="btn" target="_blank" rel="noopener">Open in Outlook</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="settings" class="reader" hidden>
+  <div class="reader-panel" role="dialog" aria-modal="true" aria-labelledby="s-title">
+    <div class="reader-top"><button id="s-close" class="btn">← Back</button></div>
+    <h2 id="s-title">Settings</h2>
+    <div class="settings-body">
+      <h3>Forward-to people</h3>
+      <p class="muted small">One per line: Name, email</p>
+      <textarea id="s-people" rows="6"></textarea>
+      <h3>Your addresses</h3>
+      <p class="muted small">One per line. Used to tag each email with its company.</p>
+      <textarea id="s-addresses" rows="8"></textarea>
+      <h3>Sender rules</h3>
+      <p class="muted small">Senders you've sorted. Remove one to send it back to "Needs me".</p>
+      <div id="s-rules" class="rules"></div>
+      <div class="reply-row"><button id="s-save" class="btn primary">Save</button></div>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+<script src="app.js"></script>
+</body>
+</html>
